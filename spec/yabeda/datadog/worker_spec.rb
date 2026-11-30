@@ -3,11 +3,11 @@
 RSpec.describe Yabeda::Datadog::Worker do
   let(:num_threads) { 2 }
   let(:queue_size) { 10 }
-  let(:queue_full_behavior) { :block }
+  let(:drop_when_queue_full) { false }
   let(:config) do
     instance_double(
       "Yabeda::Datadog::Config",
-      queue_size: queue_size, num_threads: num_threads, queue_full_behavior: queue_full_behavior,
+      queue_size: queue_size, num_threads: num_threads, drop_when_queue_full?: drop_when_queue_full,
     )
   end
 
@@ -28,41 +28,33 @@ RSpec.describe Yabeda::Datadog::Worker do
       expect(worker).to have_received(:spawn_threads).with(num_threads)
     end
 
-    it "blocks on a full queue by default" do
+    it "waits for room in a full queue by default" do
       described_class.start(config)
-      expect(described_class).to have_received(:new).with(kind_of(SizedQueue), queue_full_behavior: :block)
+      expect(described_class).to have_received(:new).with(kind_of(SizedQueue), drop_when_full: false)
     end
 
-    context "when queue_full_behavior comes from an environment variable" do
-      let(:queue_full_behavior) { "drop" }
+    context "when drop_when_queue_full is enabled" do
+      let(:drop_when_queue_full) { true }
 
-      it "accepts the string value" do
+      it "drops instead of waiting" do
         described_class.start(config)
-        expect(described_class).to have_received(:new).with(kind_of(SizedQueue), queue_full_behavior: :drop)
-      end
-    end
-
-    context "when queue_full_behavior is unknown" do
-      let(:queue_full_behavior) { "retry" }
-
-      it "raises a config error" do
-        expect { described_class.start(config) }.to raise_error(Yabeda::Datadog::QueueFullBehaviorError)
+        expect(described_class).to have_received(:new).with(kind_of(SizedQueue), drop_when_full: true)
       end
     end
   end
 
-  describe "::start with YABEDA_DATADOG_QUEUE_FULL_BEHAVIOR set" do
+  describe "::start with YABEDA_DATADOG_DROP_WHEN_QUEUE_FULL=true" do
     def clear_anyway_env_cache
       Anyway.env.clear if Anyway.respond_to?(:env) && Anyway.env.respond_to?(:clear)
     end
 
     around do |example|
       begin
-        ENV["YABEDA_DATADOG_QUEUE_FULL_BEHAVIOR"] = "drop"
+        ENV["YABEDA_DATADOG_DROP_WHEN_QUEUE_FULL"] = "true"
         clear_anyway_env_cache
         example.run
       ensure
-        ENV.delete("YABEDA_DATADOG_QUEUE_FULL_BEHAVIOR")
+        ENV.delete("YABEDA_DATADOG_DROP_WHEN_QUEUE_FULL")
         clear_anyway_env_cache
       end
     end
@@ -100,9 +92,9 @@ RSpec.describe Yabeda::Datadog::Worker do
       end
     end
 
-    context "when the queue is full and queue_full_behavior is :drop" do
+    context "when the queue is full and drop_when_full is set" do
       let(:queue) { SizedQueue.new(1) }
-      let(:worker) { described_class.new(queue, queue_full_behavior: :drop) }
+      let(:worker) { described_class.new(queue, drop_when_full: true) }
 
       before { worker.enqueue(:SEND, data: 1) }
 
@@ -130,8 +122,8 @@ RSpec.describe Yabeda::Datadog::Worker do
         expect { worker.enqueue(:SEND, data: 1) }.to raise_error(ClosedQueueError)
       end
 
-      it "drops the action with queue_full_behavior: :drop" do
-        dropping_worker = described_class.new(queue, queue_full_behavior: :drop)
+      it "drops the action with drop_when_full" do
+        dropping_worker = described_class.new(queue, drop_when_full: true)
 
         expect(dropping_worker.enqueue(:SEND, data: 1)).to be_nil
         expect(dropping_worker.dropped_count).to eq(1)

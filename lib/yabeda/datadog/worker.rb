@@ -2,7 +2,6 @@
 
 require "yabeda/datadog/worker/send"
 require "yabeda/datadog/worker/register"
-require "yabeda/datadog/queue_full_behavior"
 
 module Yabeda
   module Datadog
@@ -13,30 +12,30 @@ module Yabeda
       def self.start(config)
         queue_size = config.queue_size
         num_threads = config.num_threads
-        queue_full_behavior = QueueFullBehavior.parse(config.queue_full_behavior)
+        drop_when_full = config.drop_when_queue_full?
         Logging.instance.info(
-          "start worker; queue size: #{queue_size}; threads #{num_threads}; queue full: #{queue_full_behavior}",
+          "start worker; queue size: #{queue_size}; threads #{num_threads}; drop when queue full: #{drop_when_full}",
         )
 
         queue = SizedQueue.new(queue_size)
-        instance = new(queue, queue_full_behavior: queue_full_behavior)
+        instance = new(queue, drop_when_full: drop_when_full)
         instance.spawn_threads(num_threads)
         instance
       end
 
       attr_reader :dropped_count
 
-      def initialize(queue, queue_full_behavior: :block)
+      def initialize(queue, drop_when_full: false)
         @queue = queue
         @threads = []
-        @queue_full_behavior = QueueFullBehavior.parse(queue_full_behavior)
+        @drop_when_full = drop_when_full
         @dropped_count = 0
       end
 
-      # With queue_full_behavior :block (the default) this waits for room in the queue.
-      # With :drop it never waits: when the queue is full or closed the action is discarded.
+      # By default this waits for room in the queue. With drop_when_full it never waits:
+      # when the queue is full or closed the action is discarded.
       def enqueue(action, payload)
-        return queue.push([action, payload]) unless @queue_full_behavior == :drop
+        return queue.push([action, payload]) unless @drop_when_full
 
         begin
           queue.push([action, payload], true)
@@ -106,7 +105,7 @@ module Yabeda
         return unless @dropped_count == 1 || (@dropped_count % DROP_WARNING_INTERVAL).zero?
 
         Logging.instance.warn(
-          "queue is full or closed; dropped #{action} (#{@dropped_count} dropped so far, queue_full_behavior: drop)",
+          "queue is full or closed; dropped #{action} (#{@dropped_count} dropped so far, drop_when_queue_full)",
         )
       end
 
